@@ -1,0 +1,115 @@
+name: Deploy Iceberg Ingest Framework
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+    paths:
+      - 'framework/**'
+      - 'lambda_handlers/**'
+      - 'infrastructure/**'
+      - 'step_functions/**'
+      - 'requirements.txt'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  AWS_ACCOUNT_ID: '335973529503'
+
+jobs:
+  test:
+    name: Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Run tests
+        run: pytest tests/ -v
+
+  deploy:
+    name: Deploy Framework Infrastructure
+    needs: [test]
+    if: github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/GitHubActionsDeployRole
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build Lambda layer
+        run: |
+          mkdir -p layer/python
+          pip install -r requirements.txt -t layer/python --quiet
+
+      - name: SAM validate
+        run: |
+          sam validate \
+            --template-file infrastructure/template.yaml \
+            --region ${{ env.AWS_REGION }}
+
+      - name: SAM build
+        run: |
+          sam build \
+            --template-file infrastructure/template.yaml \
+            --region ${{ env.AWS_REGION }}
+
+      - name: SAM deploy
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+        run: |
+          sam deploy \
+            --stack-name "iceberg-ingest-framework-${ENVIRONMENT}" \
+            --region ${{ env.AWS_REGION }} \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides \
+              "Environment=${ENVIRONMENT}" \
+              "Region=${{ env.AWS_REGION }}" \
+            --resolve-s3 \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset
+
+      - name: Print stack outputs
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name "iceberg-ingest-framework-${ENVIRONMENT}" \
+            --region ${{ env.AWS_REGION }} \
+            --query "Stacks[0].Outputs" \
+            --output table
