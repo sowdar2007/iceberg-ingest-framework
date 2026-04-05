@@ -1,0 +1,419 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Iceberg Ingest Framework — serverless data ingestion pipeline
+  for loading CSV files into Iceberg tables on S3 with Glue Catalog
+  registration and Lake Formation permissions.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  Region:
+    Type: String
+    Default: ap-southeast-2
+  CatalogId:
+    Type: String
+    Default: '335973529503'
+  SnowflakeRoleArn:
+    Type: String
+    Default: 'arn:aws:iam::335973529503:role/SnowflakeIcebergRole'
+  TargetBucket:
+    Type: String
+    Default: snowflake-aws-iceberg-lab-sowdar
+  GlueDatabase:
+    Type: String
+    Default: iceberg_lab_db
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 300
+    MemorySize: 1024
+    Environment:
+      Variables:
+        REGION: !Ref Region
+        CATALOG_ID: !Ref CatalogId
+        SNOWFLAKE_ROLE_ARN: !Ref SnowflakeRoleArn
+        METADATA_TABLE: !Ref MetadataTable
+        PIPELINE_CONFIG_BUCKET: !Ref PipelineConfigBucket
+        STATE_MACHINE_ARN: !Ref IngestStateMachine
+
+Resources:
+
+  # ============================================================
+  # S3 Buckets
+  # ============================================================
+
+  PipelineConfigBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'iceberg-ingest-configs-${Environment}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # ============================================================
+  # DynamoDB — Operational Metadata Store
+  # ============================================================
+
+  MetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'iceberg_ingest_metadata_${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Project
+          Value: iceberg-ingest
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ============================================================
+  # IAM Role for Lambda Functions
+  # ============================================================
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'iceberg-ingest-lambda-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: IngestFrameworkPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # S3 access — landing zones + target bucket + config bucket
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-landing-*'
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-landing-*/*'
+                  - !Sub 'arn:aws:s3:::${TargetBucket}'
+                  - !Sub 'arn:aws:s3:::${TargetBucket}/*'
+                  - !GetAtt PipelineConfigBucket.Arn
+                  - !Sub '${PipelineConfigBucket.Arn}/*'
+              # DynamoDB — metadata store
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:GetItem
+                  - dynamodb:Scan
+                  - dynamodb:Query
+                Resource: !GetAtt MetadataTable.Arn
+              # Glue Catalog
+              - Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:CreateDatabase
+                  - glue:GetTable
+                  - glue:CreateTable
+                  - glue:UpdateTable
+                  - glue:DeleteTable
+                  - glue:GetTables
+                Resource: '*'
+              # Lake Formation
+              - Effect: Allow
+                Action:
+                  - lakeformation:GrantPermissions
+                  - lakeformation:GetEffectivePermissionsForPath
+                  - lakeformation:RegisterResource
+                Resource: '*'
+              # Step Functions
+              - Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource: !Ref IngestStateMachine
+              # Secrets Manager
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${Region}:${CatalogId}:secret:iceberg-ingest-*'
+
+  # ============================================================
+  # Lambda Functions
+  # ============================================================
+
+  TriggerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'iceberg-ingest-trigger-${Environment}'
+      Handler: lambda_handlers.trigger_handler.handler
+      CodeUri: ../
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Layers:
+        - !Ref FrameworkLayer
+
+  ProcessFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'iceberg-ingest-process-${Environment}'
+      Handler: lambda_handlers.process_handler.handler
+      CodeUri: ../
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 600
+      MemorySize: 2048
+      Layers:
+        - !Ref FrameworkLayer
+
+  RegisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'iceberg-ingest-register-${Environment}'
+      Handler: lambda_handlers.register_handler.handler
+      CodeUri: ../
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Layers:
+        - !Ref FrameworkLayer
+
+  # ============================================================
+  # Lambda Layer (framework dependencies)
+  # ============================================================
+
+  FrameworkLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub 'iceberg-ingest-framework-${Environment}'
+      Description: Python dependencies for the ingestion framework
+      ContentUri: ../layer/
+      CompatibleRuntimes:
+        - python3.11
+      RetentionPolicy: Retain
+    Metadata:
+      BuildMethod: python3.11
+
+  # ============================================================
+  # Step Functions State Machine
+  # ============================================================
+
+  StepFunctionsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'iceberg-ingest-sfn-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeLambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ProcessFunction.Arn
+                  - !GetAtt RegisterFunction.Arn
+
+  IngestStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub 'iceberg-ingest-pipeline-${Environment}'
+      RoleArn: !GetAtt StepFunctionsExecutionRole.Arn
+      DefinitionString: !Sub |
+        {
+          "Comment": "Iceberg Ingest Pipeline",
+          "StartAt": "LoadAssurance",
+          "States": {
+            "LoadAssurance": {
+              "Type": "Task",
+              "Resource": "${ProcessFunction.Arn}",
+              "Parameters": {
+                "step": "load_assurance",
+                "source_bucket.$": "$.source_bucket",
+                "data_key.$": "$.data_key",
+                "table_name.$": "$.table_name",
+                "source_system.$": "$.source_system",
+                "config_bucket.$": "$.config_bucket",
+                "pipeline_config_key.$": "$.pipeline_config_key",
+                "common_config_key.$": "$.common_config_key",
+                "region.$": "$.region"
+              },
+              "ResultPath": "$",
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["LoadAssuranceError"],
+                  "Next": "LoadAssuranceFailed",
+                  "ResultPath": "$.error"
+                },
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "PipelineFailed",
+                  "ResultPath": "$.error"
+                }
+              ],
+              "Next": "Transform"
+            },
+            "Transform": {
+              "Type": "Task",
+              "Resource": "${ProcessFunction.Arn}",
+              "Parameters": {
+                "step": "transform",
+                "source_bucket.$": "$.source_bucket",
+                "data_key.$": "$.data_key",
+                "table_name.$": "$.table_name",
+                "source_system.$": "$.source_system",
+                "config_bucket.$": "$.config_bucket",
+                "pipeline_config_key.$": "$.pipeline_config_key",
+                "common_config_key.$": "$.common_config_key",
+                "region.$": "$.region",
+                "job_id.$": "$.job_id",
+                "load_assurance.$": "$.load_assurance"
+              },
+              "ResultPath": "$",
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "PipelineFailed",
+                  "ResultPath": "$.error"
+                }
+              ],
+              "Next": "IcebergWrite"
+            },
+            "IcebergWrite": {
+              "Type": "Task",
+              "Resource": "${ProcessFunction.Arn}",
+              "Parameters": {
+                "step": "iceberg_write",
+                "source_bucket.$": "$.source_bucket",
+                "data_key.$": "$.data_key",
+                "table_name.$": "$.table_name",
+                "source_system.$": "$.source_system",
+                "config_bucket.$": "$.config_bucket",
+                "pipeline_config_key.$": "$.pipeline_config_key",
+                "common_config_key.$": "$.common_config_key",
+                "region.$": "$.region",
+                "job_id.$": "$.job_id",
+                "load_assurance.$": "$.load_assurance",
+                "staging_bucket.$": "$.staging_bucket",
+                "staging_key.$": "$.staging_key",
+                "record_count.$": "$.record_count"
+              },
+              "ResultPath": "$",
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+                  "IntervalSeconds": 5,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "PipelineFailed",
+                  "ResultPath": "$.error"
+                }
+              ],
+              "Next": "RegisterAndPermissions"
+            },
+            "RegisterAndPermissions": {
+              "Type": "Task",
+              "Resource": "${RegisterFunction.Arn}",
+              "Parameters": {
+                "source_bucket.$": "$.source_bucket",
+                "data_key.$": "$.data_key",
+                "table_name.$": "$.table_name",
+                "config_bucket.$": "$.config_bucket",
+                "pipeline_config_key.$": "$.pipeline_config_key",
+                "region.$": "$.region",
+                "job_id.$": "$.job_id",
+                "load_assurance.$": "$.load_assurance",
+                "record_count.$": "$.record_count"
+              },
+              "ResultPath": "$.registration_result",
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "PipelineFailed",
+                  "ResultPath": "$.error"
+                }
+              ],
+              "Next": "PipelineSucceeded"
+            },
+            "PipelineSucceeded": {
+              "Type": "Succeed"
+            },
+            "LoadAssuranceFailed": {
+              "Type": "Fail",
+              "Error": "LoadAssuranceError",
+              "Cause": "Load assurance checks failed"
+            },
+            "PipelineFailed": {
+              "Type": "Fail",
+              "Error": "PipelineError",
+              "Cause": "Pipeline execution failed"
+            }
+          }
+        }
+
+Outputs:
+  StateMachineArn:
+    Description: ARN of the Ingest Pipeline State Machine
+    Value: !Ref IngestStateMachine
+  TriggerFunctionArn:
+    Description: ARN of the S3 Trigger Lambda
+    Value: !GetAtt TriggerFunction.Arn
+  ProcessFunctionArn:
+    Description: ARN of the Processing Lambda
+    Value: !GetAtt ProcessFunction.Arn
+  RegisterFunctionArn:
+    Description: ARN of the Registration Lambda
+    Value: !GetAtt RegisterFunction.Arn
+  MetadataTableName:
+    Description: DynamoDB metadata table name
+    Value: !Ref MetadataTable
+  ConfigBucketName:
+    Description: S3 bucket for pipeline configs
+    Value: !Ref PipelineConfigBucket

@@ -1,0 +1,159 @@
+{
+  "Comment": "Iceberg Ingest Pipeline — orchestrates load assurance, transform, Iceberg write, and registration steps",
+  "StartAt": "LoadAssurance",
+  "States": {
+    "LoadAssurance": {
+      "Type": "Task",
+      "Resource": "${ProcessLambdaArn}",
+      "Parameters": {
+        "step": "load_assurance",
+        "source_bucket.$": "$.source_bucket",
+        "data_key.$": "$.data_key",
+        "table_name.$": "$.table_name",
+        "source_system.$": "$.source_system",
+        "config_bucket.$": "$.config_bucket",
+        "pipeline_config_key.$": "$.pipeline_config_key",
+        "common_config_key.$": "$.common_config_key",
+        "region.$": "$.region"
+      },
+      "ResultPath": "$",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["LoadAssuranceError"],
+          "Next": "LoadAssuranceFailed",
+          "ResultPath": "$.error"
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "Transform"
+    },
+    "Transform": {
+      "Type": "Task",
+      "Resource": "${ProcessLambdaArn}",
+      "Parameters": {
+        "step": "transform",
+        "source_bucket.$": "$.source_bucket",
+        "data_key.$": "$.data_key",
+        "table_name.$": "$.table_name",
+        "source_system.$": "$.source_system",
+        "config_bucket.$": "$.config_bucket",
+        "pipeline_config_key.$": "$.pipeline_config_key",
+        "common_config_key.$": "$.common_config_key",
+        "region.$": "$.region",
+        "job_id.$": "$.job_id",
+        "load_assurance.$": "$.load_assurance"
+      },
+      "ResultPath": "$",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "IcebergWrite"
+    },
+    "IcebergWrite": {
+      "Type": "Task",
+      "Resource": "${ProcessLambdaArn}",
+      "Parameters": {
+        "step": "iceberg_write",
+        "source_bucket.$": "$.source_bucket",
+        "data_key.$": "$.data_key",
+        "table_name.$": "$.table_name",
+        "source_system.$": "$.source_system",
+        "config_bucket.$": "$.config_bucket",
+        "pipeline_config_key.$": "$.pipeline_config_key",
+        "common_config_key.$": "$.common_config_key",
+        "region.$": "$.region",
+        "job_id.$": "$.job_id",
+        "load_assurance.$": "$.load_assurance",
+        "staging_bucket.$": "$.staging_bucket",
+        "staging_key.$": "$.staging_key",
+        "record_count.$": "$.record_count"
+      },
+      "ResultPath": "$",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "RegisterAndPermissions"
+    },
+    "RegisterAndPermissions": {
+      "Type": "Task",
+      "Resource": "${RegisterLambdaArn}",
+      "Parameters": {
+        "source_bucket.$": "$.source_bucket",
+        "data_key.$": "$.data_key",
+        "table_name.$": "$.table_name",
+        "config_bucket.$": "$.config_bucket",
+        "pipeline_config_key.$": "$.pipeline_config_key",
+        "region.$": "$.region",
+        "job_id.$": "$.job_id",
+        "load_assurance.$": "$.load_assurance",
+        "record_count.$": "$.record_count"
+      },
+      "ResultPath": "$.registration_result",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "PipelineSucceeded"
+    },
+    "PipelineSucceeded": {
+      "Type": "Succeed"
+    },
+    "LoadAssuranceFailed": {
+      "Type": "Fail",
+      "Error": "LoadAssuranceError",
+      "Cause": "Load assurance checks failed — record count or checksum mismatch"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineError",
+      "Cause": "Pipeline execution failed — check CloudWatch logs and metadata store"
+    }
+  }
+}
