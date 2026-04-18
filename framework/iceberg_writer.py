@@ -74,7 +74,7 @@ def build_iceberg_schema(pipeline_schema: list[dict]) -> Schema:
     # Framework columns
     fields.append(NestedField(field_id=field_id, name="record_hashkey", type=StringType(), required=False))
     field_id += 1
-    fields.append(NestedField(field_id=field_id, name="etl_timestamp", type=TimestamptzType(), required=False))
+    fields.append(NestedField(field_id=field_id, name="etl_timestamp", type=TimestampType(), required=False))
 
     return Schema(*fields)
 
@@ -89,6 +89,48 @@ def get_glue_catalog(catalog_name: str = "glue", region: str = "ap-southeast-2")
             "glue.region": region,
         },
     )
+
+
+# Mapping from pyiceberg types to pyarrow types
+_ICEBERG_TO_ARROW = {
+    "BooleanType": pa.bool_(),
+    "IntegerType": pa.int32(),
+    "LongType": pa.int64(),
+    "FloatType": pa.float32(),
+    "DoubleType": pa.float64(),
+    "StringType": pa.string(),
+    "DateType": pa.date32(),
+    "TimestampType": pa.timestamp("us"),
+    "TimestamptzType": pa.timestamp("us", tz="UTC"),
+}
+
+
+def _iceberg_type_to_arrow(iceberg_type) -> pa.DataType:
+    """Convert a pyiceberg type to a pyarrow type."""
+    type_name = type(iceberg_type).__name__
+    if type_name == "DecimalType":
+        return pa.decimal128(iceberg_type.precision, iceberg_type.scale)
+    if type_name in _ICEBERG_TO_ARROW:
+        return _ICEBERG_TO_ARROW[type_name]
+    return pa.string()
+
+
+def _cast_arrow_to_iceberg_schema(arrow_table: pa.Table, iceberg_schema: Schema) -> pa.Table:
+    """Cast an Arrow table's columns to match the Iceberg schema types."""
+    target_fields = {field.name: field for field in iceberg_schema.fields}
+    new_columns = []
+    new_fields = []
+    for col_name in arrow_table.column_names:
+        col = arrow_table.column(col_name)
+        if col_name in target_fields:
+            target_type = _iceberg_type_to_arrow(target_fields[col_name].field_type)
+            if col.type != target_type:
+                col = col.cast(target_type)
+            new_fields.append(pa.field(col_name, target_type))
+        else:
+            new_fields.append(pa.field(col_name, col.type))
+        new_columns.append(col)
+    return pa.table(dict(zip(arrow_table.column_names, new_columns)), schema=pa.schema(new_fields))
 
 
 def write_to_iceberg(
@@ -113,6 +155,9 @@ def write_to_iceberg(
 
     # Read parquet into Arrow table
     arrow_table = pq.read_table(io.BytesIO(parquet_bytes))
+
+    # Cast arrow table to match the Iceberg schema types
+    arrow_table = _cast_arrow_to_iceberg_schema(arrow_table, iceberg_schema)
 
     try:
         table = catalog.load_table(table_identifier)

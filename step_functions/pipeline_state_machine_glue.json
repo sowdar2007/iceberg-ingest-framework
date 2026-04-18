@@ -1,0 +1,75 @@
+{
+  "Comment": "Iceberg Ingest Pipeline — orchestrates processing (Glue) and registration (Lambda)",
+  "StartAt": "ProcessData",
+  "States": {
+    "ProcessData": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${GlueJobName}",
+        "Arguments": {
+          "--source_bucket.$": "$.source_bucket",
+          "--data_key.$": "$.data_key",
+          "--config_bucket.$": "$.config_bucket",
+          "--pipeline_config_key.$": "$.pipeline_config_key",
+          "--region.$": "$.region",
+          "--metadata_table.$": "$.metadata_table"
+        }
+      },
+      "ResultPath": "$.glue_result",
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.AWSGlueException"],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "RegisterAndPermissions"
+    },
+    "RegisterAndPermissions": {
+      "Type": "Task",
+      "Resource": "${RegisterLambdaArn}",
+      "Parameters": {
+        "source_bucket.$": "$.source_bucket",
+        "data_key.$": "$.data_key",
+        "table_name.$": "$.table_name",
+        "config_bucket.$": "$.config_bucket",
+        "pipeline_config_key.$": "$.pipeline_config_key",
+        "region.$": "$.region"
+      },
+      "ResultPath": "$.registration_result",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "PipelineFailed",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "PipelineSucceeded"
+    },
+    "PipelineSucceeded": {
+      "Type": "Succeed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineError",
+      "Cause": "Pipeline execution failed — check CloudWatch logs and metadata store"
+    }
+  }
+}

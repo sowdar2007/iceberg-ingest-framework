@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Data transformer.
 
 Converts CSV data to Parquet format with two additional columns:
@@ -38,7 +40,7 @@ def compute_record_hashkey(row: pd.Series) -> str:
 
 def add_framework_columns(df: pd.DataFrame) -> pd.DataFrame:
     """Add record_hashkey and etl_timestamp columns to the DataFrame."""
-    etl_ts = datetime.now(timezone.utc)
+    etl_ts = datetime.now(timezone.utc).replace(tzinfo=None)
 
     df = df.copy()
     df["record_hashkey"] = df.apply(compute_record_hashkey, axis=1)

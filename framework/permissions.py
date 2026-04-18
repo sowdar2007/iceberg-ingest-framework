@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Lake Formation permissions manager.
 
 Grants and manages Lake Formation data permissions for IAM roles
@@ -39,7 +41,7 @@ def grant_table_permissions(
     permissions = grants or DEFAULT_GRANTS
 
     lf.grant_permissions(
-        Principal={"DataLakePrincipal": {"DataLakePrincipalIdentifier": iam_role_arn}},
+        Principal={"DataLakePrincipalIdentifier": iam_role_arn},
         Resource={
             "Table": {
                 "CatalogId": catalog_id,

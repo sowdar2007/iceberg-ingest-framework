@@ -20,7 +20,6 @@ import boto3
 from framework.config import load_pipeline_config_from_string
 from framework.catalog_registrar import table_exists, ensure_database_exists
 from framework.permissions import grant_table_permissions
-from framework.metadata_store import update_job_success, update_job_failure
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -33,7 +32,12 @@ def _load_config_from_s3(config_bucket: str, config_key: str) -> str:
 
 
 def handler(event, context):
-    """Lambda handler for registration and permissions step."""
+    """Lambda handler for registration and permissions step.
+
+    After the Glue job has processed data and written to Iceberg,
+    this Lambda verifies the table exists and grants Lake Formation
+    permissions to the configured IAM role (e.g. Snowflake).
+    """
     region = os.environ.get("REGION", "ap-southeast-2")
     catalog_id = os.environ.get("CATALOG_ID", "335973529503")
     snowflake_role_arn = os.environ.get(
@@ -43,9 +47,6 @@ def handler(event, context):
 
     config_bucket = event["config_bucket"]
     pipeline_config_key = event["pipeline_config_key"]
-    job_id = event["job_id"]
-    record_count = event["record_count"]
-    la_result = event["load_assurance"]
 
     config_yaml = _load_config_from_s3(config_bucket, pipeline_config_key)
     pipeline_config = load_pipeline_config_from_string(config_yaml)
@@ -79,27 +80,16 @@ def handler(event, context):
             region=region,
         )
 
-        # Update metadata — success
-        update_job_success(
-            job_id=job_id,
-            record_count=record_count,
-            load_assurance_details=la_result,
-            region=region,
-        )
-
-        logger.info("Pipeline %s completed successfully (job: %s)", pipe["name"], job_id)
+        logger.info("Pipeline %s registration completed successfully", pipe["name"])
 
         return {
             "statusCode": 200,
             "body": json.dumps({
-                "job_id": job_id,
                 "status": "SUCCESS",
                 "table": f"{target['database']}.{target['table']}",
-                "record_count": record_count,
             }),
         }
 
     except Exception as e:
-        update_job_failure(job_id, str(e), la_result, region=region)
-        logger.error("Registration step failed for job %s: %s", job_id, e)
+        logger.error("Registration step failed: %s", e)
         raise

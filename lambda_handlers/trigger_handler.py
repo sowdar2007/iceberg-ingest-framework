@@ -29,6 +29,7 @@ def handler(event, context):
     """
     state_machine_arn = os.environ["STATE_MACHINE_ARN"]
     config_bucket = os.environ["PIPELINE_CONFIG_BUCKET"]
+    metadata_table = os.environ.get("METADATA_TABLE", "iceberg_ingest_metadata_dev")
     region = os.environ.get("REGION", "ap-southeast-2")
 
     # Parse S3 event
@@ -56,11 +57,14 @@ def handler(event, context):
         "pipeline_config_key": f"pipelines/{file_info['table_name']}/pipeline.yaml",
         "common_config_key": "shared/common_config.yaml",
         "region": region,
+        "metadata_table": metadata_table,
     }
 
-    # Use source file path as idempotency key (name)
+    # Include timestamp to allow re-processing same file
+    import time
+    timestamp = int(time.time())
     execution_name = (
-        f"{file_info['table_name']}-{file_info['filename']}"
+        f"{file_info['table_name']}-{file_info['filename']}-{timestamp}"
         .replace(".", "-")
         .replace("/", "-")
         .replace(" ", "-")[:80]

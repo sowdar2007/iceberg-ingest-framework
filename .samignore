@@ -1,0 +1,18 @@
+# Exclude Lambda layers from function packages (attached separately)
+layer/
+layer-light/
+# Exclude non-runtime files
+.git/
+.github/
+infrastructure/
+tests/
+step_functions/
+glue_jobs/
+*.md
+setup.py
+requirements-layer.txt
+requirements-lambda.txt
+__pycache__/
+*.pyc
+.venv/
+adk-env/

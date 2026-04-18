@@ -23,7 +23,7 @@ echo "============================================"
 echo "Building Lambda layer..."
 LAYER_DIR="../layer/python"
 mkdir -p "${LAYER_DIR}"
-pip install -r ../requirements.txt -t "${LAYER_DIR}" --quiet
+python -m pip install -r ../requirements-layer.txt -t "${LAYER_DIR}" --quiet
 echo "Layer built at ${LAYER_DIR}"
 
 # Validate template

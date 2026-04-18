@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Pipeline runner — orchestrator.
 
 Ties together all framework components to execute a complete pipeline:

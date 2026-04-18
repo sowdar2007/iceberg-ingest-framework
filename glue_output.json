@@ -1,0 +1,28 @@
+﻿[
+    "SCRIPT_LOCATION = s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py\n",
+    "file = s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py\n",
+    "file to download from: s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py\n",
+    "downloading s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py; attempt: 0...\n",
+    "Completed 5.6 KiB/5.6 KiB (114.7 KiB/s) with 1 file(s) remaining\r",
+    "download: s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py to glue-python-scripts-DBvp/process_job.py\n",
+    "downloaded s3://iceberg-ingest-glue-scripts-dev/glue_jobs/process_job.py.\n",
+    "EXTRA_PY_FILES = s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl\n",
+    "file = s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl\n",
+    "file to download from: s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl\n",
+    "downloading s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl; attempt: 0...\n",
+    "Completed 22.5 KiB/22.5 KiB (380.8 KiB/s) with 1 file(s) remaining\r",
+    "download: s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl to glue-python-libs-J0bI/iceberg_ingest_framework-1.0.0-py3-none-any.whl\n",
+    "downloaded s3://iceberg-ingest-glue-scripts-dev/iceberg_ingest_framework-1.0.0-py3-none-any.whl.\n",
+    "Setting python runtime env to 3.9 analytics (default)\n",
+    "ADDITIONAL_PYTHON_MODULES = pyarrow>=14.0.0,pyiceberg,pyyaml,jsonschema\ninstalling --region; attempt: 0...\n",
+    "Collecting pyarrow>=14.0.0\n",
+aws : 
+At line:1 char:59
++ ... ing]::UTF8; aws logs get-log-events --log-group-name "/aws-glue/pytho ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+'charmap' codec can't encode characters in position 13-52: character maps to 
+<undefined>
+    "  Downloading pyarrow-21.0.0.tar.gz (1.1 MB)\n"

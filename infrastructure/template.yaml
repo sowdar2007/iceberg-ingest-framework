@@ -38,7 +38,7 @@ Globals:
         SNOWFLAKE_ROLE_ARN: !Ref SnowflakeRoleArn
         METADATA_TABLE: !Ref MetadataTable
         PIPELINE_CONFIG_BUCKET: !Ref PipelineConfigBucket
-        STATE_MACHINE_ARN: !Ref IngestStateMachine
+        STATE_MACHINE_ARN: !Sub 'arn:aws:states:${Region}:${AWS::AccountId}:stateMachine:iceberg-ingest-pipeline-${Environment}'
 
 Resources:
 
@@ -147,7 +147,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - states:StartExecution
-                Resource: !Ref IngestStateMachine
+                Resource: !Sub 'arn:aws:states:${Region}:${AWS::AccountId}:stateMachine:iceberg-ingest-pipeline-${Environment}'
               # Secrets Manager
               - Effect: Allow
                 Action:
@@ -166,19 +166,7 @@ Resources:
       CodeUri: ../
       Role: !GetAtt LambdaExecutionRole.Arn
       Layers:
-        - !Ref FrameworkLayer
-
-  ProcessFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: !Sub 'iceberg-ingest-process-${Environment}'
-      Handler: lambda_handlers.process_handler.handler
-      CodeUri: ../
-      Role: !GetAtt LambdaExecutionRole.Arn
-      Timeout: 600
-      MemorySize: 2048
-      Layers:
-        - !Ref FrameworkLayer
+        - !Ref LightLayer
 
   RegisterFunction:
     Type: AWS::Serverless::Function
@@ -188,23 +176,180 @@ Resources:
       CodeUri: ../
       Role: !GetAtt LambdaExecutionRole.Arn
       Layers:
-        - !Ref FrameworkLayer
+        - !Ref LightLayer
 
   # ============================================================
-  # Lambda Layer (framework dependencies)
+  # Lambda Layers
   # ============================================================
 
-  FrameworkLayer:
+  LightLayer:
     Type: AWS::Serverless::LayerVersion
     Properties:
-      LayerName: !Sub 'iceberg-ingest-framework-${Environment}'
-      Description: Python dependencies for the ingestion framework
-      ContentUri: ../layer/
+      LayerName: !Sub 'iceberg-ingest-light-${Environment}'
+      Description: Lightweight deps — pyyaml, jsonschema (trigger + register)
+      ContentUri: ../layer-light/
       CompatibleRuntimes:
         - python3.11
       RetentionPolicy: Retain
-    Metadata:
-      BuildMethod: python3.11
+
+  # ============================================================
+  # Glue Job — Data Processing (replaces ProcessFunction Lambda)
+  # ============================================================
+
+  GlueJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'iceberg-ingest-glue-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: GlueProcessingPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # S3 — landing zones + target bucket + config bucket + script bucket
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-landing-*'
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-landing-*/*'
+                  - !Sub 'arn:aws:s3:::${TargetBucket}'
+                  - !Sub 'arn:aws:s3:::${TargetBucket}/*'
+                  - !GetAtt PipelineConfigBucket.Arn
+                  - !Sub '${PipelineConfigBucket.Arn}/*'
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-glue-scripts-${Environment}'
+                  - !Sub 'arn:aws:s3:::iceberg-ingest-glue-scripts-${Environment}/*'
+              # DynamoDB — metadata store
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:GetItem
+                Resource: !GetAtt MetadataTable.Arn
+              # Glue Catalog — for Iceberg table operations
+              - Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:CreateDatabase
+                  - glue:GetTable
+                  - glue:CreateTable
+                  - glue:UpdateTable
+                  - glue:DeleteTable
+                  - glue:GetTables
+                Resource: '*'
+              # CloudWatch Logs
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  GlueJobLakeFormationDBPermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt GlueJobRole.Arn
+      Permissions:
+        - CREATE_TABLE
+        - DESCRIBE
+      Resource:
+        DatabaseResource:
+          Name: !Ref GlueDatabase
+
+  GlueJobLakeFormationTablePermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt GlueJobRole.Arn
+      Permissions:
+        - ALL
+      Resource:
+        TableResource:
+          DatabaseName: !Ref GlueDatabase
+          TableWildcard: {}
+
+  LambdaLakeFormationDBPermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt LambdaExecutionRole.Arn
+      Permissions:
+        - DESCRIBE
+      Resource:
+        DatabaseResource:
+          Name: !Ref GlueDatabase
+
+  LambdaLakeFormationTablePermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt LambdaExecutionRole.Arn
+      Permissions:
+        - DESCRIBE
+        - SELECT
+      Resource:
+        TableResource:
+          DatabaseName: !Ref GlueDatabase
+          TableWildcard: {}
+      PermissionsWithGrantOption:
+        - DESCRIBE
+        - SELECT
+
+  LambdaLakeFormationDBPermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt LambdaExecutionRole.Arn
+      Permissions:
+        - DESCRIBE
+      Resource:
+        DatabaseResource:
+          Name: !Ref GlueDatabase
+
+  LambdaLakeFormationTablePermissions:
+    Type: AWS::LakeFormation::Permissions
+    Properties:
+      DataLakePrincipal:
+        DataLakePrincipalIdentifier: !GetAtt LambdaExecutionRole.Arn
+      Permissions:
+        - DESCRIBE
+        - SELECT
+      Resource:
+        TableResource:
+          DatabaseName: !Ref GlueDatabase
+          TableWildcard: {}
+      PermissionsWithGrantOption:
+        - DESCRIBE
+        - SELECT
+
+  ProcessGlueJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub 'iceberg-ingest-process-${Environment}'
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://iceberg-ingest-glue-scripts-${Environment}/glue_jobs/process_job.py'
+      DefaultArguments:
+        '--additional-python-modules': 'pyarrow==16.1.0,pyiceberg[glue]==0.8.1,pyyaml,jsonschema'
+        '--extra-py-files': !Sub 's3://iceberg-ingest-glue-scripts-${Environment}/iceberg_ingest_framework-1.0.0-py3-none-any.whl'
+      MaxCapacity: 1
+      GlueVersion: '3.0'
+      Timeout: 30
+      MaxRetries: 0
 
   # ============================================================
   # Step Functions State Machine
@@ -222,15 +367,22 @@ Resources:
               Service: states.amazonaws.com
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: InvokeLambda
+        - PolicyName: InvokeLambdaAndGlue
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
                 Resource:
-                  - !GetAtt ProcessFunction.Arn
-                  - !GetAtt RegisterFunction.Arn
+                  - !Sub 'arn:aws:lambda:${Region}:${AWS::AccountId}:function:iceberg-ingest-register-${Environment}'
+              - Effect: Allow
+                Action:
+                  - glue:StartJobRun
+                  - glue:GetJobRun
+                  - glue:GetJobRuns
+                  - glue:BatchStopJobRun
+                Resource:
+                  - !Sub 'arn:aws:glue:${Region}:${AWS::AccountId}:job/iceberg-ingest-process-${Environment}'
 
   IngestStateMachine:
     Type: AWS::StepFunctions::StateMachine
@@ -239,104 +391,28 @@ Resources:
       RoleArn: !GetAtt StepFunctionsExecutionRole.Arn
       DefinitionString: !Sub |
         {
-          "Comment": "Iceberg Ingest Pipeline",
-          "StartAt": "LoadAssurance",
+          "Comment": "Iceberg Ingest Pipeline — Glue processing + Lambda registration",
+          "StartAt": "ProcessData",
           "States": {
-            "LoadAssurance": {
+            "ProcessData": {
               "Type": "Task",
-              "Resource": "${ProcessFunction.Arn}",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
               "Parameters": {
-                "step": "load_assurance",
-                "source_bucket.$": "$.source_bucket",
-                "data_key.$": "$.data_key",
-                "table_name.$": "$.table_name",
-                "source_system.$": "$.source_system",
-                "config_bucket.$": "$.config_bucket",
-                "pipeline_config_key.$": "$.pipeline_config_key",
-                "common_config_key.$": "$.common_config_key",
-                "region.$": "$.region"
+                "JobName": "iceberg-ingest-process-${Environment}",
+                "Arguments": {
+                  "--source_bucket.$": "$.source_bucket",
+                  "--data_key.$": "$.data_key",
+                  "--config_bucket.$": "$.config_bucket",
+                  "--pipeline_config_key.$": "$.pipeline_config_key",
+                  "--region.$": "$.region",
+                  "--metadata_table": "${MetadataTable}"
+                }
               },
-              "ResultPath": "$",
+              "ResultPath": "$.glue_result",
               "Retry": [
                 {
-                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
-                  "IntervalSeconds": 2,
-                  "MaxAttempts": 3,
-                  "BackoffRate": 2
-                }
-              ],
-              "Catch": [
-                {
-                  "ErrorEquals": ["LoadAssuranceError"],
-                  "Next": "LoadAssuranceFailed",
-                  "ResultPath": "$.error"
-                },
-                {
-                  "ErrorEquals": ["States.ALL"],
-                  "Next": "PipelineFailed",
-                  "ResultPath": "$.error"
-                }
-              ],
-              "Next": "Transform"
-            },
-            "Transform": {
-              "Type": "Task",
-              "Resource": "${ProcessFunction.Arn}",
-              "Parameters": {
-                "step": "transform",
-                "source_bucket.$": "$.source_bucket",
-                "data_key.$": "$.data_key",
-                "table_name.$": "$.table_name",
-                "source_system.$": "$.source_system",
-                "config_bucket.$": "$.config_bucket",
-                "pipeline_config_key.$": "$.pipeline_config_key",
-                "common_config_key.$": "$.common_config_key",
-                "region.$": "$.region",
-                "job_id.$": "$.job_id",
-                "load_assurance.$": "$.load_assurance"
-              },
-              "ResultPath": "$",
-              "Retry": [
-                {
-                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
-                  "IntervalSeconds": 2,
-                  "MaxAttempts": 3,
-                  "BackoffRate": 2
-                }
-              ],
-              "Catch": [
-                {
-                  "ErrorEquals": ["States.ALL"],
-                  "Next": "PipelineFailed",
-                  "ResultPath": "$.error"
-                }
-              ],
-              "Next": "IcebergWrite"
-            },
-            "IcebergWrite": {
-              "Type": "Task",
-              "Resource": "${ProcessFunction.Arn}",
-              "Parameters": {
-                "step": "iceberg_write",
-                "source_bucket.$": "$.source_bucket",
-                "data_key.$": "$.data_key",
-                "table_name.$": "$.table_name",
-                "source_system.$": "$.source_system",
-                "config_bucket.$": "$.config_bucket",
-                "pipeline_config_key.$": "$.pipeline_config_key",
-                "common_config_key.$": "$.common_config_key",
-                "region.$": "$.region",
-                "job_id.$": "$.job_id",
-                "load_assurance.$": "$.load_assurance",
-                "staging_bucket.$": "$.staging_bucket",
-                "staging_key.$": "$.staging_key",
-                "record_count.$": "$.record_count"
-              },
-              "ResultPath": "$",
-              "Retry": [
-                {
-                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
-                  "IntervalSeconds": 5,
+                  "ErrorEquals": ["Glue.AWSGlueException"],
+                  "IntervalSeconds": 10,
                   "MaxAttempts": 2,
                   "BackoffRate": 2
                 }
@@ -359,10 +435,7 @@ Resources:
                 "table_name.$": "$.table_name",
                 "config_bucket.$": "$.config_bucket",
                 "pipeline_config_key.$": "$.pipeline_config_key",
-                "region.$": "$.region",
-                "job_id.$": "$.job_id",
-                "load_assurance.$": "$.load_assurance",
-                "record_count.$": "$.record_count"
+                "region.$": "$.region"
               },
               "ResultPath": "$.registration_result",
               "Retry": [
@@ -385,15 +458,10 @@ Resources:
             "PipelineSucceeded": {
               "Type": "Succeed"
             },
-            "LoadAssuranceFailed": {
-              "Type": "Fail",
-              "Error": "LoadAssuranceError",
-              "Cause": "Load assurance checks failed"
-            },
             "PipelineFailed": {
               "Type": "Fail",
               "Error": "PipelineError",
-              "Cause": "Pipeline execution failed"
+              "Cause": "Pipeline execution failed — check CloudWatch logs and metadata store"
             }
           }
         }
@@ -405,9 +473,9 @@ Outputs:
   TriggerFunctionArn:
     Description: ARN of the S3 Trigger Lambda
     Value: !GetAtt TriggerFunction.Arn
-  ProcessFunctionArn:
-    Description: ARN of the Processing Lambda
-    Value: !GetAtt ProcessFunction.Arn
+  GlueJobName:
+    Description: Name of the Glue processing job
+    Value: !Ref ProcessGlueJob
   RegisterFunctionArn:
     Description: ARN of the Registration Lambda
     Value: !GetAtt RegisterFunction.Arn

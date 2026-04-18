@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Operational metadata store.
 
 Uses DynamoDB to track job runs, status, failures, and data quality stats

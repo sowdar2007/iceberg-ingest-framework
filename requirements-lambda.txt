@@ -1,0 +1,4 @@
+# Lightweight dependencies for Lambda function code only.
+# Heavy deps (pyarrow, pandas, numpy) are provided by FrameworkLayer.
+pyyaml>=6.0
+jsonschema>=4.19.0
